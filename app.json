@@ -1,0 +1,54 @@
+{
+  "expo": {
+    "name": "ShelfMatch",
+    "slug": "shelfmatch",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "scheme": "shelfmatch",
+    "userInterfaceStyle": "automatic",
+    "assetBundlePatterns": ["**/*"],
+    "ios": {
+      "bundleIdentifier": "com.shelfmatch.app",
+      "deploymentTarget": "17.0",
+      "infoPlist": {
+        "NSCameraUsageDescription": "ShelfMatch uses your camera to scan ISBN barcodes and recognize book titles on your shelf.",
+        "NSPhotoLibraryUsageDescription": "ShelfMatch can save cover images to your photo library."
+      }
+    },
+    "android": {
+      "package": "com.shelfmatch.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#6C63FF"
+      }
+    },
+    "plugins": [
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "ShelfMatch uses your camera to scan barcodes and recognize book spines."
+        }
+      ],
+      "expo-secure-store",
+      "expo-file-system",
+      [
+        "expo-build-properties",
+        {
+          "ios": {
+            "deploymentTarget": "17.0",
+            "newArchEnabled": true
+          },
+          "android": {
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35,
+            "newArchEnabled": true
+          }
+        }
+      ]
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "YOUR_EAS_PROJECT_ID"
+      }
+    }
+  }
+}
