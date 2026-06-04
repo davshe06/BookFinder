@@ -8,7 +8,7 @@
     "userInterfaceStyle": "automatic",
     "assetBundlePatterns": ["**/*"],
     "ios": {
-      "bundleIdentifier": "com.shelfmatch.app",
+      "bundleIdentifier": "com.dfsheehan.shelfmatch",
       "deploymentTarget": "17.0",
       "infoPlist": {
         "NSCameraUsageDescription": "ShelfMatch uses your camera to scan ISBN barcodes and recognize book titles on your shelf.",
@@ -16,7 +16,7 @@
       }
     },
     "android": {
-      "package": "com.shelfmatch.app",
+      "package": "com.dfsheehan.shelfmatch",
       "adaptiveIcon": {
         "backgroundColor": "#6C63FF"
       }
