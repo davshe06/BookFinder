@@ -29,7 +29,8 @@
         }
       ],
       "expo-secure-store",
-      "expo-file-system"
+      "expo-file-system",
+      "./plugins/withWatermelonDB"
     ],
     "extra": {
       "eas": {
