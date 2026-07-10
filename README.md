@@ -11,6 +11,7 @@ A collaborative, offline-capable book list manager for iOS. Scan your bookshelf 
 - **Add books** via title/author search (Open Library API) or ISBN barcode scan
 - **Shelf scanner**: full-screen camera view + on-device OCR highlights matching books with bounding-box overlays
 - **Status tracking**: mark books as Want / Owned / Found with a single tap
+- **Adjustable scanner sensitivity** from Settings — tune match strictness against your real shelf
 - **Dark mode** support
 
 ---
@@ -236,7 +237,7 @@ Located in `src/utils/fuzzyMatch.ts`:
    - Levenshtein similarity → `1 − (edit_distance / max_length)`
 3. Average the best-match score per query token
 4. Weight by **coverage** (fraction of query tokens that scored ≥ 0.5)
-5. Final score ≥ 0.75 (configurable `MATCH_THRESHOLD`) → highlight
+5. Final score ≥ the match threshold (default 0.75, adjustable in Settings → Shelf Scanner) → highlight
 
 ### Sync strategy
 
@@ -280,8 +281,8 @@ WatermelonDB models use legacy TC39 decorators (`@field`, etc.). The `babel.conf
 | Supabase connection refused | Check `.env` values; test URL in browser |
 | Books not syncing | Ensure Realtime is enabled for the `books` table in Supabase |
 | Barcode scan returns nothing | Confirm `ean13` is in `barcodeScannerSettings.barcodeTypes` |
-| OCR finds text but no matches | Lower `MATCH_THRESHOLD` in `ScanShelfScreen.tsx` (default 0.75) |
-| Coordinates are offset | Image aspect ratio differs from preview; adjust scale math in `ScanShelfScreen` |
+| OCR finds text but no matches | Lower **Match sensitivity** in Settings → Shelf Scanner (default 75%) |
+| Wrong books highlighted | Raise **Match sensitivity** in Settings → Shelf Scanner |
 
 ---
 

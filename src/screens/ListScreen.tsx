@@ -10,7 +10,6 @@ import {
 } from 'react-native';
 import { useSession } from '../context/SessionContext';
 import { useBookList, updateBookStatus, deleteBook } from '../hooks/useBookList';
-import { useSync } from '../hooks/useSync';
 import { useTheme } from '../hooks/useTheme';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { BookCard } from '../components/BookCard';
@@ -36,7 +35,6 @@ export function ListScreen() {
   const [refreshing, setRefreshing] = useState(false);
 
   const { books, loading } = useBookList(session?.listId ?? null, filter);
-  useSync(session?.listId ?? null);
 
   const handleStatusChange = useCallback(
     async (book: Book, status: BookStatus) => {

@@ -10,7 +10,8 @@ npm-debug.*
 *.orig.*
 web-build/
 .env
-.env.local
+.env.*
+!.env.example
 ios/
 android/
 

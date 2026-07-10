@@ -6,10 +6,15 @@
     "orientation": "portrait",
     "scheme": "shelfmatch",
     "userInterfaceStyle": "automatic",
+    "icon": "./assets/icon.png",
+    "splash": {
+      "image": "./assets/icon.png",
+      "resizeMode": "contain",
+      "backgroundColor": "#6C63FF"
+    },
     "assetBundlePatterns": ["**/*"],
     "ios": {
       "bundleIdentifier": "com.dfsheehan.shelfmatch",
-      "deploymentTarget": "17.0",
       "infoPlist": {
         "NSCameraUsageDescription": "ShelfMatch uses your camera to scan ISBN barcodes and recognize book titles on your shelf.",
         "NSPhotoLibraryUsageDescription": "ShelfMatch can save cover images to your photo library."

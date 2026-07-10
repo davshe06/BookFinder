@@ -10,8 +10,11 @@ import {
 } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
 import * as Haptics from 'expo-haptics';
+import * as FileSystem from 'expo-file-system';
 import TextRecognition from '@react-native-ml-kit/text-recognition';
+import { useIsFocused } from '@react-navigation/native';
 import { matchAllText } from '../utils/bookIndex';
+import { DEFAULT_MATCH_THRESHOLD, getMatchThreshold } from '../services/prefs';
 import { OverlayHighlight } from '../components/OverlayHighlight';
 import { ScanMatch } from '../types';
 import { palette } from '../theme';
@@ -19,59 +22,69 @@ import { useTheme } from '../hooks/useTheme';
 
 const CAPTURE_INTERVAL_MS = 300;
 const MATCH_DEBOUNCE_MS = 2000;
-const MATCH_THRESHOLD = 0.75;
-
-interface ActiveMatch extends ScanMatch {
-  frame: { x: number; y: number; width: number; height: number };
-}
 
 export function ScanShelfScreen() {
   const colors = useTheme();
+  const isFocused = useIsFocused();
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const isProcessing = useRef(false);
-  const matchMapRef = useRef<Map<string, ActiveMatch>>(new Map());
+  const matchMapRef = useRef<Map<string, ScanMatch>>(new Map());
   const knownMatchIds = useRef<Set<string>>(new Set());
-  const [activeMatches, setActiveMatches] = useState<ActiveMatch[]>([]);
-  const [screenSize, setScreenSize] = useState(() => Dimensions.get('window'));
+  const thresholdRef = useRef(DEFAULT_MATCH_THRESHOLD);
+  const [activeMatches, setActiveMatches] = useState<ScanMatch[]>([]);
+  const [screenSize, setScreenSize] = useState(() => {
+    const { width, height } = Dimensions.get('window');
+    return { width, height };
+  });
   const [isActive, setIsActive] = useState(true);
 
+  const clearMatches = useCallback(() => {
+    matchMapRef.current.clear();
+    knownMatchIds.current.clear();
+    setActiveMatches([]);
+  }, []);
+
+  // Reload the user-configurable threshold whenever the tab gains focus,
+  // and stop tracking matches when it loses focus.
+  useEffect(() => {
+    if (isFocused) {
+      getMatchThreshold().then((t) => {
+        thresholdRef.current = t;
+      });
+    } else {
+      clearMatches();
+    }
+  }, [isFocused, clearMatches]);
+
   const processFrame = useCallback(async () => {
-    if (!isActive || isProcessing.current || !cameraRef.current) return;
+    if (isProcessing.current || !cameraRef.current) return;
 
     isProcessing.current = true;
-    const start = Date.now();
+    let photoUri: string | null = null;
 
     try {
-      const photo = await cameraRef.current.takePictureAsync({
-        quality: 0.3,
-        skipProcessing: true,
-      });
+      const photo = await cameraRef.current.takePictureAsync({ quality: 0.3 });
+      if (!photo) return;
+      photoUri = photo.uri;
+      if (!photo.width || !photo.height) return;
 
       const result = await TextRecognition.recognize(photo.uri);
 
-      const elapsed = Date.now() - start;
-      if (elapsed > 280) {
-        // If we're close to the budget, skip frame-level overlay update
-        // to avoid chewing into the next frame's time
-      }
-
-      const scaleX = screenSize.width / photo.width;
-      const scaleY = screenSize.height / photo.height;
-
-      const blocks = result.blocks.map((block: {
-        text: string;
-        frame: { x: number; y: number; width: number; height: number };
-      }) => ({
+      const blocks = (result.blocks ?? []).map((block) => ({
         text: block.text,
-        frame: block.frame,
+        frame: block.frame as Record<string, number> | undefined,
+        lines: (block.lines ?? []).map((line) => ({
+          text: line.text,
+          frame: line.frame as Record<string, number> | undefined,
+        })),
       }));
 
-      const matchResults = matchAllText(blocks, MATCH_THRESHOLD);
+      const matches = matchAllText(blocks, thresholdRef.current);
       const now = Date.now();
-      const newMatchIds = new Set(matchResults.keys());
+      const newMatchIds = new Set(matches.map((m) => m.bookId));
 
-      // Haptic for newly-detected books
+      // Haptic pulse for books entering the frame for the first time
       for (const id of newMatchIds) {
         if (!knownMatchIds.current.has(id)) {
           Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -79,33 +92,35 @@ export function ScanShelfScreen() {
       }
       knownMatchIds.current = newMatchIds;
 
-      // Build updated match map (merge with existing for 2s debounce)
-      const updated = new Map<string, ActiveMatch>(matchMapRef.current);
+      // Camera preview uses aspect-fill: the photo is scaled uniformly to
+      // cover the screen and the overflow is cropped equally on both sides.
+      const scale = Math.max(
+        screenSize.width / photo.width,
+        screenSize.height / photo.height,
+      );
+      const offsetX = (photo.width * scale - screenSize.width) / 2;
+      const offsetY = (photo.height * scale - screenSize.height) / 2;
 
-      for (const [id, match] of matchResults) {
-        // Find the corresponding block frame
-        const blockIdx = blocks.findIndex((b: { text: string }) =>
-          b.text.includes(match.title) ||
-          b.text.toLowerCase().includes(match.author.toLowerCase()),
-        );
-        const rawFrame = blockIdx >= 0 ? blocks[blockIdx].frame : { x: 0, y: 0, width: 100, height: 40 };
+      const updated = new Map<string, ScanMatch>(matchMapRef.current);
 
-        updated.set(id, {
-          bookId: id,
+      for (const match of matches) {
+        if (!match.frame) continue; // no geometry from OCR — skip overlay
+        updated.set(match.bookId, {
+          bookId: match.bookId,
           title: match.title,
           author: match.author,
           confidence: match.confidence,
           lastSeen: now,
           frame: {
-            x: rawFrame.x * scaleX,
-            y: rawFrame.y * scaleY,
-            width: rawFrame.width * scaleX,
-            height: rawFrame.height * scaleY,
+            x: match.frame.x * scale - offsetX,
+            y: match.frame.y * scale - offsetY,
+            width: match.frame.width * scale,
+            height: match.frame.height * scale,
           },
         });
       }
 
-      // Expire stale matches after debounce window
+      // Keep highlights stable for the debounce window even if the frame shifts
       for (const [id, m] of updated) {
         if (!newMatchIds.has(id) && now - m.lastSeen > MATCH_DEBOUNCE_MS) {
           updated.delete(id);
@@ -117,16 +132,21 @@ export function ScanShelfScreen() {
     } catch {
       // Swallow errors to keep the capture loop running
     } finally {
+      // Each capture writes a JPEG to the cache; delete it or scanning
+      // for a few minutes fills the disk.
+      if (photoUri) {
+        FileSystem.deleteAsync(photoUri, { idempotent: true }).catch(() => {});
+      }
       isProcessing.current = false;
     }
-  }, [isActive, screenSize]);
+  }, [screenSize]);
 
   useEffect(() => {
-    if (!permission?.granted || !isActive) return;
+    if (!permission?.granted || !isActive || !isFocused) return;
 
     const interval = setInterval(processFrame, CAPTURE_INTERVAL_MS);
     return () => clearInterval(interval);
-  }, [permission?.granted, isActive, processFrame]);
+  }, [permission?.granted, isActive, isFocused, processFrame]);
 
   if (!permission) {
     return (
@@ -160,11 +180,10 @@ export function ScanShelfScreen() {
         setScreenSize({ width, height });
       }}
     >
-      <CameraView
-        ref={cameraRef}
-        style={StyleSheet.absoluteFill}
-        facing="back"
-      />
+      {/* Unmounting on blur releases the camera when the tab isn't visible */}
+      {isFocused && (
+        <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing="back" />
+      )}
 
       {/* Overlay: match highlights — pointerEvents none so touches pass through */}
       <View style={StyleSheet.absoluteFill} pointerEvents="none">
@@ -192,11 +211,7 @@ export function ScanShelfScreen() {
             style={[styles.toggleBtn, !isActive && styles.toggleBtnOff]}
             onPress={() => {
               setIsActive((prev) => !prev);
-              if (isActive) {
-                matchMapRef.current.clear();
-                knownMatchIds.current.clear();
-                setActiveMatches([]);
-              }
+              if (isActive) clearMatches();
             }}
           >
             <Text style={styles.toggleBtnText}>

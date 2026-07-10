@@ -13,6 +13,7 @@ export class Book extends Model {
   @field('cover_cached_path') coverCachedPath!: string | null;
   @field('status') status!: string;
   @field('normalized_index') normalizedIndex!: string;
+  @field('pushed') pushed!: boolean;
   @field('created_at') createdAt!: number;
   @field('updated_at') updatedAt!: number;
 }

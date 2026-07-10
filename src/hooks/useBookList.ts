@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Q } from '@nozbe/watermelondb';
 import { database } from '../db';
 import { Book } from '../db/models/Book';
+import { uuidv4 } from '../utils/uuid';
 import type { BookStatus } from '../types';
 
 export function useBookList(listId: string | null, statusFilter: BookStatus | 'all' = 'all') {
@@ -46,15 +47,19 @@ export async function addBook(params: {
   let book!: Book;
   await database.write(async () => {
     book = await database.get<Book>('books').create((b) => {
-      b._raw.list_id = params.listId;
-      b._raw.title = params.title;
-      b._raw.author = params.author;
-      b._raw.isbn = params.isbn ?? '';
-      b._raw.cover_url = params.coverUrl ?? '';
-      b._raw.status = 'want';
-      b._raw.normalized_index = params.normalizedIndex;
-      b._raw.created_at = Date.now();
-      b._raw.updated_at = Date.now();
+      // The Supabase row id is generated client-side so the realtime echo of
+      // our own INSERT can be recognized and skipped (no duplicate books).
+      b.supabaseId = uuidv4();
+      b.pushed = false;
+      b.listId = params.listId;
+      b.title = params.title;
+      b.author = params.author;
+      b.isbn = params.isbn ?? '';
+      b.coverUrl = params.coverUrl ?? '';
+      b.status = 'want';
+      b.normalizedIndex = params.normalizedIndex;
+      b.createdAt = Date.now();
+      b.updatedAt = Date.now();
     });
   });
   return book;
@@ -63,8 +68,8 @@ export async function addBook(params: {
 export async function updateBookStatus(book: Book, status: BookStatus): Promise<void> {
   await database.write(async () => {
     await book.update((b) => {
-      b._raw.status = status;
-      b._raw.updated_at = Date.now();
+      b.status = status;
+      b.updatedAt = Date.now();
     });
   });
 }
@@ -72,7 +77,7 @@ export async function updateBookStatus(book: Book, status: BookStatus): Promise<
 export async function updateBookCachedPath(book: Book, path: string): Promise<void> {
   await database.write(async () => {
     await book.update((b) => {
-      b._raw.cover_cached_path = path;
+      b.coverCachedPath = path;
     });
   });
 }

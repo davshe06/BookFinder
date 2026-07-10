@@ -4,7 +4,7 @@ import { Book } from '../db/models/Book';
 import { supabase } from './supabase';
 import { normalize } from '../utils/fuzzyMatch';
 
-interface RemoteBook {
+export interface RemoteBook {
   id: string;
   list_id: string;
   title: string;
@@ -14,6 +14,27 @@ interface RemoteBook {
   status: string;
   normalized_index: string;
   updated_at: string;
+}
+
+function remotePayload(book: Book, listId: string) {
+  return {
+    id: book.supabaseId,
+    list_id: listId,
+    title: book.title,
+    author: book.author,
+    isbn: book.isbn || null,
+    cover_url: book.coverUrl || null,
+    status: book.status,
+    normalized_index: book.normalizedIndex,
+  };
+}
+
+async function markPushed(book: Book): Promise<void> {
+  await database.write(async () => {
+    await book.update((b) => {
+      b.pushed = true;
+    });
+  });
 }
 
 export async function fullSync(listId: string): Promise<void> {
@@ -27,6 +48,9 @@ export async function fullSync(listId: string): Promise<void> {
     return;
   }
 
+  const remote = remoteBooks as RemoteBook[];
+  const remoteIds = new Set(remote.map((r) => r.id));
+
   const localBooks = await database
     .get<Book>('books')
     .query(Q.where('list_id', listId))
@@ -37,88 +61,73 @@ export async function fullSync(listId: string): Promise<void> {
   );
 
   await database.write(async () => {
-    for (const remote of remoteBooks as RemoteBook[]) {
-      const local = localBySupabaseId.get(remote.id);
-      const remoteUpdatedMs = new Date(remote.updated_at).getTime();
+    for (const r of remote) {
+      const local = localBySupabaseId.get(r.id);
+      const remoteUpdatedMs = new Date(r.updated_at).getTime();
 
       if (!local) {
         await database.get<Book>('books').create((book) => {
-          book._raw.supabase_id = remote.id;
-          book._raw.list_id = remote.list_id;
-          book._raw.title = remote.title;
-          book._raw.author = remote.author;
-          book._raw.isbn = remote.isbn ?? '';
-          book._raw.cover_url = remote.cover_url ?? '';
-          book._raw.status = remote.status;
-          book._raw.normalized_index = remote.normalized_index;
-          book._raw.created_at = remoteUpdatedMs;
-          book._raw.updated_at = remoteUpdatedMs;
+          book.supabaseId = r.id;
+          book.listId = r.list_id;
+          book.title = r.title;
+          book.author = r.author;
+          book.isbn = r.isbn ?? '';
+          book.coverUrl = r.cover_url ?? '';
+          book.status = r.status;
+          book.normalizedIndex = r.normalized_index;
+          book.pushed = true;
+          book.createdAt = remoteUpdatedMs;
+          book.updatedAt = remoteUpdatedMs;
         });
       } else if (remoteUpdatedMs > local.updatedAt) {
         // last-write-wins on status
         await local.update((b) => {
-          b._raw.status = remote.status;
-          b._raw.updated_at = remoteUpdatedMs;
+          b.status = r.status;
+          b.updatedAt = remoteUpdatedMs;
         });
+      }
+    }
+
+    // Books that were pushed but no longer exist remotely were deleted by
+    // another device. Realtime DELETE events can be missed while offline,
+    // so reconcile here. Unpushed local books are pending adds — keep them.
+    for (const local of localBooks) {
+      if (local.pushed && local.supabaseId && !remoteIds.has(local.supabaseId)) {
+        await local.destroyPermanently();
       }
     }
   });
 
-  // Push local-only books to Supabase
-  const unsynced = localBooks.filter((b) => !b.supabaseId);
-  for (const book of unsynced) {
-    const { data, error: pushError } = await supabase
+  // Push local-only books. Upsert keyed on our client-generated UUID makes
+  // retries safe if a previous push half-completed.
+  const pending = localBooks.filter((b) => !b.pushed && b.supabaseId);
+  for (const book of pending) {
+    const { error: pushError } = await supabase
       .from('books')
-      .insert({
-        list_id: listId,
-        title: book.title,
-        author: book.author,
-        isbn: book.isbn,
-        cover_url: book.coverUrl,
-        status: book.status,
-        normalized_index: book.normalizedIndex,
-      })
-      .select()
-      .single();
-
-    if (!pushError && data) {
-      await database.write(async () => {
-        await book.update((b) => {
-          b._raw.supabase_id = data.id;
-        });
-      });
+      .upsert(remotePayload(book, listId));
+    if (!pushError) {
+      await markPushed(book);
     }
   }
 }
 
 export async function pushBookStatus(book: Book): Promise<void> {
-  if (!book.supabaseId) return;
+  // If the book hasn't been pushed yet, the pending upsert carries the status.
+  if (!book.supabaseId || !book.pushed) return;
   await supabase
     .from('books')
     .update({ status: book.status, updated_at: new Date().toISOString() })
     .eq('id', book.supabaseId);
 }
 
-export async function pushNewBook(
-  book: Book,
-  listId: string,
-): Promise<string | null> {
-  const { data, error } = await supabase
+export async function pushNewBook(book: Book, listId: string): Promise<boolean> {
+  if (!book.supabaseId) return false;
+  const { error } = await supabase
     .from('books')
-    .insert({
-      list_id: listId,
-      title: book.title,
-      author: book.author,
-      isbn: book.isbn,
-      cover_url: book.coverUrl,
-      status: book.status,
-      normalized_index: book.normalizedIndex,
-    })
-    .select()
-    .single();
-
-  if (error || !data) return null;
-  return data.id as string;
+    .upsert(remotePayload(book, listId));
+  if (error) return false;
+  await markPushed(book);
+  return true;
 }
 
 export async function deleteBookRemote(supabaseId: string): Promise<void> {
@@ -155,17 +164,17 @@ export function subscribeToList(
     )
     .on(
       'postgres_changes',
-      {
-        event: 'DELETE',
-        schema: 'public',
-        table: 'books',
-        filter: `list_id=eq.${listId}`,
-      },
+      // No filter: Supabase can't filter DELETE events (the old row only
+      // carries its primary key). The handler looks the id up locally, so
+      // events for other lists are harmless no-ops.
+      { event: 'DELETE', schema: 'public', table: 'books' },
       (payload) => onDelete((payload.old as { id: string }).id),
     )
     .subscribe();
 
-  return () => supabase.removeChannel(channel);
+  return () => {
+    supabase.removeChannel(channel);
+  };
 }
 
 export async function createList(

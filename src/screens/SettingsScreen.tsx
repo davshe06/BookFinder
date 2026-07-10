@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -9,12 +9,22 @@ import {
   TextInput,
   TouchableOpacity,
   View,
-  Clipboard,
 } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import { Q } from '@nozbe/watermelondb';
+import { database } from '../db';
+import { Book } from '../db/models/Book';
 import { useSession } from '../context/SessionContext';
 import { useTheme } from '../hooks/useTheme';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { createList, joinList } from '../services/sync';
+import {
+  DEFAULT_MATCH_THRESHOLD,
+  MAX_MATCH_THRESHOLD,
+  MIN_MATCH_THRESHOLD,
+  getMatchThreshold,
+  setMatchThreshold,
+} from '../services/prefs';
 import { palette } from '../theme';
 
 function generateJoinCode(): string {
@@ -31,6 +41,20 @@ export function SettingsScreen() {
   const [joinCodeInput, setJoinCodeInput] = useState('');
   const [listName, setListName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [threshold, setThresholdState] = useState(DEFAULT_MATCH_THRESHOLD);
+
+  useEffect(() => {
+    getMatchThreshold().then(setThresholdState);
+  }, []);
+
+  const adjustThreshold = (delta: number) => {
+    const next =
+      Math.round(
+        Math.min(MAX_MATCH_THRESHOLD, Math.max(MIN_MATCH_THRESHOLD, threshold + delta)) * 100,
+      ) / 100;
+    setThresholdState(next);
+    setMatchThreshold(next).catch(console.warn);
+  };
 
   const handleCreateList = async () => {
     if (!isOnline) {
@@ -96,10 +120,6 @@ export function SettingsScreen() {
           style: 'destructive',
           onPress: async () => {
             // Clear local books for this list
-            const { database } = await import('../db');
-            const { Book } = await import('../db/models/Book');
-            const { Q } = await import('@nozbe/watermelondb');
-
             if (session?.listId) {
               const books = await database
                 .get<Book>('books')
@@ -116,9 +136,9 @@ export function SettingsScreen() {
     );
   };
 
-  const copyJoinCode = () => {
+  const copyJoinCode = async () => {
     if (session?.joinCode) {
-      Clipboard.setString(session.joinCode);
+      await Clipboard.setStringAsync(session.joinCode);
       Alert.alert('Copied!', `Join code "${session.joinCode}" copied to clipboard.`);
     }
   };
@@ -143,6 +163,40 @@ export function SettingsScreen() {
               }
             }}
           />
+        </Section>
+
+        {/* Scanner sensitivity */}
+        <Section title="Shelf Scanner" colors={colors}>
+          <View style={[styles.row, { backgroundColor: colors.card, borderColor: colors.border }]}>
+            <View style={styles.rowContent}>
+              <Text style={[styles.rowLabel, { color: colors.textSecondary }]}>
+                Match sensitivity
+              </Text>
+              <Text style={[styles.thresholdValue, { color: colors.text }]}>
+                {Math.round(threshold * 100)}%
+              </Text>
+            </View>
+            <View style={styles.stepper}>
+              <TouchableOpacity
+                style={[styles.stepBtn, { borderColor: palette.purple }]}
+                onPress={() => adjustThreshold(-0.05)}
+                disabled={threshold <= MIN_MATCH_THRESHOLD}
+              >
+                <Text style={[styles.stepBtnText, { color: palette.purple }]}>−</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.stepBtn, { borderColor: palette.purple }]}
+                onPress={() => adjustThreshold(0.05)}
+                disabled={threshold >= MAX_MATCH_THRESHOLD}
+              >
+                <Text style={[styles.stepBtnText, { color: palette.purple }]}>+</Text>
+              </TouchableOpacity>
+            </View>
+          </View>
+          <Text style={[styles.hint, { color: colors.textSecondary }]}>
+            How closely shelf text must match a book before it's highlighted. Lower it
+            if books aren't being detected; raise it if you see wrong matches.
+          </Text>
         </Section>
 
         {session ? (
@@ -297,6 +351,28 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     letterSpacing: 4,
     fontVariant: ['tabular-nums'],
+  },
+  thresholdValue: {
+    fontSize: 22,
+    fontWeight: '700',
+    fontVariant: ['tabular-nums'],
+  },
+  stepper: {
+    flexDirection: 'row',
+    gap: 8,
+  },
+  stepBtn: {
+    width: 40,
+    height: 40,
+    borderRadius: 20,
+    borderWidth: 1.5,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  stepBtnText: {
+    fontSize: 22,
+    fontWeight: '600',
+    lineHeight: 24,
   },
   copyBtn: {
     paddingHorizontal: 12,

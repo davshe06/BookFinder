@@ -14,6 +14,11 @@ export function normalize(text: string): string {
     .join(' ');
 }
 
+export function tokenize(text: string): string[] {
+  const normalized = normalize(text);
+  return normalized.length > 0 ? normalized.split(' ') : [];
+}
+
 function levenshtein(a: string, b: string): number {
   if (a === b) return 0;
   if (a.length === 0) return b.length;
@@ -40,13 +45,17 @@ function levenshtein(a: string, b: string): number {
 function tokenSim(a: string, b: string): number {
   const maxLen = Math.max(a.length, b.length);
   if (maxLen === 0) return 1;
+  // Edit distance is at least the length difference; if that bound alone
+  // puts similarity below 0.5 the token can't meaningfully match, so skip
+  // the O(n*m) computation. Runs once per token pair per frame.
+  const lengthBound = 1 - Math.abs(a.length - b.length) / maxLen;
+  if (lengthBound < 0.5) return 0;
   return 1 - levenshtein(a, b) / maxLen;
 }
 
-export function fuzzyScore(query: string, candidate: string): number {
-  const qTokens = normalize(query).split(' ').filter(Boolean);
-  const cTokens = normalize(candidate).split(' ').filter(Boolean);
-
+// Scores pre-tokenized strings. Tokenization of index entries happens once
+// at build time (see bookIndex.ts), not per frame.
+export function fuzzyScoreTokens(qTokens: string[], cTokens: string[]): number {
   if (qTokens.length === 0 || cTokens.length === 0) return 0;
 
   let totalScore = 0;
@@ -70,6 +79,7 @@ export function fuzzyScore(query: string, candidate: string): number {
       }
 
       if (score > best) best = score;
+      if (best === 1.0) break;
     }
 
     totalScore += best;

@@ -15,7 +15,7 @@ import { CameraView, useCameraPermissions, BarcodeScanningResult } from 'expo-ca
 import { useSession } from '../context/SessionContext';
 import { useTheme } from '../hooks/useTheme';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
-import { addBook } from '../hooks/useBookList';
+import { addBook, updateBookCachedPath } from '../hooks/useBookList';
 import {
   searchBooks,
   lookupByISBN,
@@ -92,33 +92,15 @@ export function AddBookScreen() {
         });
 
         // Cache cover image in background
-        if (coverUrl && isbn) {
-          cacheImage(coverUrl, isbn).then((path) => {
-            if (path) {
-              import('../hooks/useBookList').then(({ updateBookCachedPath }) => {
-                updateBookCachedPath(newBook, path).catch(console.warn);
-              });
-            }
+        if (coverUrl) {
+          cacheImage(coverUrl, isbn ?? newBook.id).then((path) => {
+            if (path) updateBookCachedPath(newBook, path).catch(console.warn);
           });
         }
 
-        // Push to Supabase in background
+        // Push to Supabase in background (offline books push on next sync)
         if (isOnline) {
-          pushNewBook(newBook, session.listId)
-            .then((supabaseId) => {
-              if (supabaseId) {
-                import('@nozbe/watermelondb').then(({ database: _ }) => {
-                  import('../db').then(({ database }) => {
-                    database.write(async () => {
-                      await newBook.update((b) => {
-                        b._raw.supabase_id = supabaseId;
-                      });
-                    });
-                  });
-                });
-              }
-            })
-            .catch(console.warn);
+          pushNewBook(newBook, session.listId).catch(console.warn);
         }
 
         setResults((prev) => prev.filter((r) => r.key !== book.key));

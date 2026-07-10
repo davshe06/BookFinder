@@ -2,10 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Q } from '@nozbe/watermelondb';
 import { database } from '../db';
 import { Book } from '../db/models/Book';
-import {
-  fullSync,
-  subscribeToList,
-} from '../services/sync';
+import { fullSync, subscribeToList } from '../services/sync';
 import { useNetworkStatus } from './useNetworkStatus';
 import { buildIndex } from '../utils/bookIndex';
 
@@ -42,7 +39,8 @@ export function useSync(listId: string | null) {
     const unsubscribe = subscribeToList(
       listId,
       async (remote) => {
-        // INSERT: add if not already present
+        // INSERT: locally-added books already carry their client-generated
+        // supabase_id, so our own inserts echoing back are found and skipped.
         const existing = await database
           .get<Book>('books')
           .query(Q.where('supabase_id', remote.id))
@@ -51,16 +49,17 @@ export function useSync(listId: string | null) {
 
         await database.write(async () => {
           await database.get<Book>('books').create((book) => {
-            book._raw.supabase_id = remote.id;
-            book._raw.list_id = remote.list_id;
-            book._raw.title = remote.title;
-            book._raw.author = remote.author;
-            book._raw.isbn = remote.isbn ?? '';
-            book._raw.cover_url = remote.cover_url ?? '';
-            book._raw.status = remote.status;
-            book._raw.normalized_index = remote.normalized_index;
-            book._raw.created_at = Date.now();
-            book._raw.updated_at = Date.now();
+            book.supabaseId = remote.id;
+            book.listId = remote.list_id;
+            book.title = remote.title;
+            book.author = remote.author;
+            book.isbn = remote.isbn ?? '';
+            book.coverUrl = remote.cover_url ?? '';
+            book.status = remote.status;
+            book.normalizedIndex = remote.normalized_index;
+            book.pushed = true;
+            book.createdAt = Date.now();
+            book.updatedAt = Date.now();
           });
         });
       },
@@ -76,14 +75,15 @@ export function useSync(listId: string | null) {
         if (remoteTs > local.updatedAt) {
           await database.write(async () => {
             await local.update((b) => {
-              b._raw.status = remote.status;
-              b._raw.updated_at = remoteTs;
+              b.status = remote.status;
+              b.updatedAt = remoteTs;
             });
           });
         }
       },
       async (id) => {
-        // DELETE
+        // DELETE (unfiltered — see subscribeToList): only acts if the id
+        // belongs to a local book, so other lists' deletes are no-ops.
         const [local] = await database
           .get<Book>('books')
           .query(Q.where('supabase_id', id))
