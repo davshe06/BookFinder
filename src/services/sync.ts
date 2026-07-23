@@ -181,30 +181,31 @@ export async function createList(
   name: string,
   joinCode: string,
 ): Promise<string | null> {
-  const { data, error } = await supabase
-    .from('lists')
-    .insert({ name, join_code: joinCode })
-    .select()
-    .single();
+  // SECURITY DEFINER RPC — the lists table has no direct insert/select policy,
+  // so join codes can't be enumerated. See README "Security model".
+  const { data, error } = await supabase.rpc('create_list', {
+    p_name: name,
+    p_code: joinCode,
+  });
 
   if (error || !data) {
     console.warn('createList failed:', error?.message);
     return null;
   }
-  return data.id as string;
+  return data as string;
 }
 
 export async function joinList(
   joinCode: string,
 ): Promise<{ id: string; name: string } | null> {
-  const { data, error } = await supabase
-    .from('lists')
-    .select('id, name')
-    .eq('join_code', joinCode.toUpperCase())
-    .single();
+  // RPC returns at most the single exact-code match, so the table can't be
+  // dumped the way an open SELECT policy allowed.
+  const { data, error } = await supabase.rpc('join_list_by_code', {
+    p_code: joinCode.toUpperCase(),
+  });
 
-  if (error || !data) return null;
-  return { id: data.id as string, name: data.name as string };
+  if (error || !data || data.length === 0) return null;
+  return { id: data[0].id as string, name: data[0].name as string };
 }
 
 export function buildNormalizedIndex(title: string, author: string): string {

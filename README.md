@@ -100,18 +100,92 @@ CREATE TABLE public.books (
 CREATE INDEX books_list_id_idx ON public.books (list_id);
 CREATE INDEX books_status_idx  ON public.books (list_id, status);
 
--- Row-Level Security (open policies — access is controlled by join codes in-app)
+-- Row-Level Security
 ALTER TABLE public.lists ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.books ENABLE ROW LEVEL SECURITY;
 
-CREATE POLICY "public lists read"  ON public.lists FOR SELECT USING (true);
-CREATE POLICY "public lists write" ON public.lists FOR INSERT WITH CHECK (true);
+-- The lists table is intentionally NOT directly readable or writable by the
+-- anon role. A direct "SELECT * FROM lists" policy would let anyone holding
+-- the (publicly shipped) anon key dump every join code and access every list.
+-- All list access goes through the two SECURITY DEFINER functions below,
+-- which expose only the exact operations the app needs.
 
-CREATE POLICY "public books all"   ON public.books FOR ALL USING (true) WITH CHECK (true);
+-- Create a list, returning its id. Bypasses RLS in a controlled way.
+CREATE OR REPLACE FUNCTION public.create_list(p_name text, p_code text)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  new_id uuid;
+BEGIN
+  INSERT INTO public.lists (name, join_code)
+  VALUES (p_name, upper(p_code))
+  RETURNING id INTO new_id;
+  RETURN new_id;
+END;
+$$;
+
+-- Resolve a list by its EXACT join code. Returns at most one row, so the
+-- table cannot be enumerated one code at a time via wildcards.
+CREATE OR REPLACE FUNCTION public.join_list_by_code(p_code text)
+RETURNS TABLE (id uuid, name text)
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT id, name FROM public.lists WHERE join_code = upper(p_code) LIMIT 1;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.create_list(text, text)      TO anon;
+GRANT EXECUTE ON FUNCTION public.join_list_by_code(text)      TO anon;
+
+-- Books: readable/writable by anon. A list's books are protected by the
+-- list's UUID being unguessable (you must know it to query). Realtime
+-- requires a SELECT policy, so this stays open by design. See "Security model".
+CREATE POLICY "public books all" ON public.books FOR ALL USING (true) WITH CHECK (true);
 
 -- Enable Realtime for live sync
 ALTER PUBLICATION supabase_realtime ADD TABLE public.books;
+
+-- Realtime DELETE events only carry the primary key unless the table is set
+-- to REPLICA IDENTITY FULL; this makes remote deletes propagate reliably.
+ALTER TABLE public.books REPLICA IDENTITY FULL;
 ```
+
+### Migrating an existing project
+
+If you already ran the earlier schema (with the open `public lists read` /
+`public lists write` policies), run this once to close the join-code hole:
+
+```sql
+DROP POLICY IF EXISTS "public lists read"  ON public.lists;
+DROP POLICY IF EXISTS "public lists write" ON public.lists;
+```
+
+Then run the `CREATE FUNCTION` / `GRANT` / `REPLICA IDENTITY` statements above.
+
+### Security model
+
+This app has **no user accounts** — access is gated entirely by knowing a
+list's identifiers. Understand the trade-offs:
+
+| Protection | How it's enforced |
+|------------|-------------------|
+| Join codes can't be bulk-harvested | `lists` has no anon SELECT; lookups go through `join_list_by_code`, which returns only an exact match |
+| A list's books aren't reachable without its list UUID | `books.list_id` is a random UUIDv4 (~122 bits) — infeasible to guess |
+| Credentials aren't committed | `.env` is git-ignored (incl. `.env.*`); only the anon key ships, and it's designed to be public |
+
+**Residual risks (acceptable for a small trusted group, not for public scale):**
+- The anon key can call `join_list_by_code` repeatedly, so a determined
+  attacker could brute-force 6-character codes (~887M combinations). Add
+  Supabase rate-limiting / a Postgres attempt counter if you need to harden this.
+- `books` is world-readable to anyone who learns a `list_id`. Book titles
+  aren't sensitive, but if you ever store anything private per-list, migrate to
+  **Supabase anonymous auth** + a `list_members` table with `auth.uid()`-based
+  RLS. That's the correct long-term model; the join-code scheme trades that
+  rigor for zero-friction sharing.
 
 ---
 
